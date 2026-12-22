@@ -1,5 +1,6 @@
 package dev.lukemin.multichat.server;
 
+import dev.lukemin.multichat.client.ChatClient;
 import dev.lukemin.multichat.protocol.Message;
 import dev.lukemin.multichat.protocol.MessageCodec;
 import dev.lukemin.multichat.protocol.MessageType;
@@ -8,6 +9,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class ChatServerTest {
     private static final int TIMEOUT_MILLIS = 5_000;
@@ -15,13 +20,18 @@ public final class ChatServerTest {
     private ChatServerTest() {
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) throws Exception {
         withServer(ChatServerTest::messagesReachEveryone);
         withServer(ChatServerTest::longMessageArrivesWhole);
         withServer(ChatServerTest::usersCommandAnswersOnlyTheAsker);
         withServer(ChatServerTest::leavingIsAnnounced);
         withServer(ChatServerTest::lostConnectionIsAnnounced);
         withServer(ChatServerTest::firstMessageMustBeJoin);
+        withServer(ChatServerTest::nicknameInUseIsRejected);
+        withServer(ChatServerTest::sameNicknameAfterCleanupIsRejected);
+        withServer(ChatServerTest::nicknameIsFreeAgainAfterLeaving);
+        nicknameIsNeverSharedByTwo();
+        withServer(ChatServerTest::rejectedClientProgramStops);
         System.out.println("ChatServerTest passed");
     }
 
@@ -98,8 +108,98 @@ public final class ChatServerTest {
         }
     }
 
+    private static void nicknameInUseIsRejected(int port) throws IOException {
+        try (TestClient first = TestClient.join(port, "gyumin");
+             TestClient second = new TestClient(port, "gyumin")) {
+            second.send(MessageType.JOIN, "");
+            second.expect(MessageType.ERROR, "server", "nickname gyumin is already in use");
+            second.expectDisconnect();
+
+            // Nobody hears about the rejected person, and the first one can still chat.
+            first.say("still here");
+            first.expect(MessageType.CHAT, "gyumin", "still here");
+        }
+    }
+
+    private static void sameNicknameAfterCleanupIsRejected(int port) throws IOException {
+        String longName = "a".repeat(24);
+        try (TestClient spaces = new TestClient(port, "kim lee");
+             TestClient underscore = new TestClient(port, " kim_lee ");
+             TestClient tooLong = new TestClient(port, longName + "b");
+             TestClient alsoTooLong = new TestClient(port, longName + "c")) {
+            spaces.send(MessageType.JOIN, "");
+            spaces.expect(MessageType.SYSTEM, "server", "kim_lee joined the chat");
+            underscore.send(MessageType.JOIN, "");
+            underscore.expect(MessageType.ERROR, "server", "nickname kim_lee is already in use");
+
+            tooLong.send(MessageType.JOIN, "");
+            tooLong.expect(MessageType.SYSTEM, "server", longName + " joined the chat");
+            alsoTooLong.send(MessageType.JOIN, "");
+            alsoTooLong.expect(MessageType.ERROR, "server", "nickname " + longName + " is already in use");
+        }
+    }
+
+    private static void nicknameIsFreeAgainAfterLeaving(int port) throws IOException {
+        try (TestClient gyumin = TestClient.join(port, "gyumin")) {
+            TestClient.join(port, "guest").close();
+            gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
+            gyumin.expect(MessageType.SYSTEM, "server", "guest left the chat");
+
+            TestClient.join(port, "guest").close();
+            gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
+        }
+    }
+
+    // Real connections rarely line up closely enough, so two threads fight over one nickname directly.
+    private static void nicknameIsNeverSharedByTwo() throws Exception {
+        AtomicInteger holders = new AtomicInteger();
+        AtomicBoolean shared = new AtomicBoolean();
+        try (ChatServer server = new ChatServer(0)) {
+            Runnable person = () -> {
+                // Before joining, every session is called "anonymous", so both want the same nickname.
+                ClientSession session = new ClientSession(server, new Socket());
+                for (int i = 0; i < 3_000_000; i++) {
+                    if (server.register(session)) {
+                        if (holders.incrementAndGet() > 1) {
+                            shared.set(true);
+                        }
+                        holders.decrementAndGet();
+                        server.unregister(session);
+                    }
+                }
+            };
+            Thread one = new Thread(person);
+            Thread two = new Thread(person);
+            one.start();
+            two.start();
+            one.join();
+            two.join();
+        }
+        if (shared.get()) {
+            throw new AssertionError("two people had the same nickname at the same time");
+        }
+    }
+
+    private static void rejectedClientProgramStops(int port) throws Exception {
+        try (TestClient gyumin = TestClient.join(port, "gyumin")) {
+            Process program = new ProcessBuilder(
+                    System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"),
+                    ChatClient.class.getName(), "127.0.0.1", String.valueOf(port), "gyumin").start();
+
+            // Nobody types anything, so it has to stop by itself.
+            if (!program.waitFor(20, TimeUnit.SECONDS)) {
+                program.destroyForcibly();
+                throw new AssertionError("the rejected client is still waiting for input");
+            }
+            String screen = new String(program.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (!screen.equals("! nickname gyumin is already in use")) {
+                throw new AssertionError("unexpected screen: " + screen);
+            }
+        }
+    }
+
     // Each test gets its own server on a free port, so nobody from an earlier test is still connected.
-    private static void withServer(ServerTest test) throws IOException {
+    private static void withServer(ServerTest test) throws Exception {
         try (ChatServer server = new ChatServer(0)) {
             new Thread(() -> {
                 try {
@@ -113,7 +213,7 @@ public final class ChatServerTest {
     }
 
     private interface ServerTest {
-        void run(int port) throws IOException;
+        void run(int port) throws Exception;
     }
 
     private static final class TestClient implements AutoCloseable {

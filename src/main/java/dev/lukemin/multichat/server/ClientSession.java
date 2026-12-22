@@ -34,7 +34,11 @@ final class ClientSession implements Runnable {
             }
 
             nickname = sanitizeNickname(firstMessage.sender());
-            server.register(this);
+            if (!server.register(this)) {
+                Log.info("REJECT", nickname + " is already in use, asked by " + socket.getRemoteSocketAddress());
+                send(new Message(MessageType.ERROR, "server", "nickname " + nickname + " is already in use"));
+                return;
+            }
             registered = true;
             Log.info("JOIN", nickname + " joined from " + socket.getRemoteSocketAddress());
             server.broadcastSystem(nickname + " joined the chat");

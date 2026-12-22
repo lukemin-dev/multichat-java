@@ -9,7 +9,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -18,7 +18,7 @@ public final class ChatServer implements AutoCloseable {
     private static final int DEFAULT_PORT = 5000;
 
     private final ServerSocket serverSocket;
-    private final Set<ClientSession> sessions = ConcurrentHashMap.newKeySet();
+    private final Map<String, ClientSession> sessions = new ConcurrentHashMap<>();
     private final ExecutorService clientPool = Executors.newCachedThreadPool();
 
     public ChatServer(int port) throws IOException {
@@ -59,12 +59,13 @@ public final class ChatServer implements AutoCloseable {
         clientPool.shutdownNow();
     }
 
-    void register(ClientSession session) {
-        sessions.add(session);
+    // putIfAbsent looks and adds in one step, so two people joining at once cannot both get the nickname.
+    boolean register(ClientSession session) {
+        return sessions.putIfAbsent(session.nickname(), session) == null;
     }
 
     void unregister(ClientSession session) {
-        sessions.remove(session);
+        sessions.remove(session.nickname(), session);
     }
 
     void broadcastSystem(String body) {
@@ -72,14 +73,13 @@ public final class ChatServer implements AutoCloseable {
     }
 
     List<String> connectedNicknames() {
-        return sessions.stream()
-                .map(ClientSession::nickname)
+        return sessions.keySet().stream()
                 .sorted()
                 .toList();
     }
 
     void broadcast(Message message) {
-        for (ClientSession session : sessions) {
+        for (ClientSession session : sessions.values()) {
             try {
                 session.send(message);
             } catch (IOException exception) {
