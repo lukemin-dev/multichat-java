@@ -27,11 +27,24 @@ public final class ChatClient {
             socket.setTcpNoDelay(true);
             MessageCodec.write(socket.getOutputStream(), new Message(MessageType.JOIN, nickname, ""));
 
+            // The first reply tells whether the server let us in, so wait for it before reading the keyboard.
+            Message reply = MessageCodec.read(socket.getInputStream());
+            if (reply == null) {
+                System.out.println("Disconnected from server.");
+                return;
+            }
+            if (reply.type() == MessageType.ERROR) {
+                print(reply);
+                return;
+            }
+
+            System.out.println("Connected as " + nickname + ". Type /quit to leave.");
+            print(reply);
+
             Thread receiver = new Thread(() -> receiveLoop(socket), "chat-client-receiver");
             receiver.setDaemon(true);
             receiver.start();
 
-            System.out.println("Connected as " + nickname + ". Type /quit to leave.");
             String line;
             while ((line = console.readLine()) != null) {
                 if (line.equalsIgnoreCase("/quit")) {
@@ -49,16 +62,20 @@ public final class ChatClient {
         try {
             Message message;
             while ((message = MessageCodec.read(socket.getInputStream())) != null) {
-                if (message.type() == MessageType.SYSTEM) {
-                    System.out.println("* " + message.body());
-                } else if (message.type() == MessageType.ERROR) {
-                    System.out.println("! " + message.body());
-                } else if (message.type() == MessageType.CHAT) {
-                    System.out.println(message.sender() + ": " + message.body());
-                }
+                print(message);
             }
         } catch (IOException exception) {
             System.out.println("Disconnected from server.");
+        }
+    }
+
+    private static void print(Message message) {
+        if (message.type() == MessageType.SYSTEM) {
+            System.out.println("* " + message.body());
+        } else if (message.type() == MessageType.ERROR) {
+            System.out.println("! " + message.body());
+        } else if (message.type() == MessageType.CHAT) {
+            System.out.println(message.sender() + ": " + message.body());
         }
     }
 }
