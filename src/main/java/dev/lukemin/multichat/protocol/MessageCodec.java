@@ -15,6 +15,10 @@ public final class MessageCodec {
     private MessageCodec() {
     }
 
+    public static boolean fits(Message message) {
+        return encodePayload(message).length <= MAX_FRAME_SIZE;
+    }
+
     public static void write(OutputStream output, Message message) throws IOException {
         byte[] payload = encodePayload(message);
         if (payload.length > MAX_FRAME_SIZE) {

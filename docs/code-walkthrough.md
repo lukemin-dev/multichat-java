@@ -63,6 +63,8 @@ return sessions.putIfAbsent(session.nickname(), session) == null;
 
 길이가 64KB를 넘으면 잘못된 메시지로 보고 거절합니다. 이 제한이 없으면 엉뚱한 길이가 왔을 때 메모리를 그만큼 잡게 됩니다.
 
+서버는 받은 글에 닉네임을 붙여 다시 보내므로, 받을 때는 괜찮던 글이 보낼 때 64KB를 넘을 수 있습니다. 그래서 보내기 전에 `MessageCodec.fits`로 크기를 확인하고, 넘으면 쓴 사람에게만 `message is too long`이라고 알려 줍니다. 확인하지 않으면 서버는 보내기에 실패한 것을 연결이 끊긴 것으로 보고 모두를 목록에서 빼게 됩니다.
+
 ## 테스트: MessageCodecTest, ChatServerTest
 
 `MessageCodecTest`는 네트워크 없이 세 가지를 확인합니다.
@@ -74,6 +76,7 @@ return sessions.putIfAbsent(session.nickname(), session) == null;
 `ChatServerTest`는 서버를 실제로 켜고 여러 명이 접속해서 확인합니다.
 
 - 한 사람이 보낸 글이 모두에게 가는지, 긴 글도 잘리지 않는지
+- 너무 긴 글을 보내도 아무도 끊기지 않고 쓴 사람만 오류를 받는지
 - `/users`의 답이 물어본 사람에게만 가는지
 - 나가거나 연결이 끊기면 남은 사람에게 알려 주는지
 - 첫 메시지가 `JOIN`이 아니면 오류를 보내고 끊는지

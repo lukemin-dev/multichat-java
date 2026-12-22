@@ -54,7 +54,13 @@ final class ClientSession implements Runnable {
                                 + String.join(", ", server.connectedNicknames())));
                         continue;
                     }
-                    server.broadcast(new Message(MessageType.CHAT, nickname, message.body()));
+                    Message chat = new Message(MessageType.CHAT, nickname, message.body());
+                    // Adding the nickname can push a message over the limit even though it arrived whole.
+                    if (!MessageCodec.fits(chat)) {
+                        send(new Message(MessageType.ERROR, "server", "message is too long"));
+                        continue;
+                    }
+                    server.broadcast(chat);
                 }
             }
         } catch (IOException exception) {
