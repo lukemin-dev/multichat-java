@@ -13,6 +13,9 @@ import java.nio.charset.StandardCharsets;
 public final class ChatClient {
     private static final String DEFAULT_HOST = "127.0.0.1";
     private static final int DEFAULT_PORT = 5000;
+    private static final int HEARTBEAT_INTERVAL_MILLIS = 10_000;
+
+    private static volatile boolean leaving;
 
     private ChatClient() {
     }
@@ -25,7 +28,7 @@ public final class ChatClient {
         try (Socket socket = new Socket(host, port);
              BufferedReader console = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
             socket.setTcpNoDelay(true);
-            MessageCodec.write(socket.getOutputStream(), new Message(MessageType.JOIN, nickname, ""));
+            send(socket, new Message(MessageType.JOIN, nickname, ""));
 
             // The first reply tells whether the server let us in, so wait for it before reading the keyboard.
             Message reply = MessageCodec.read(socket.getInputStream());
@@ -45,16 +48,21 @@ public final class ChatClient {
             receiver.setDaemon(true);
             receiver.start();
 
+            Thread heartbeat = new Thread(() -> heartbeatLoop(socket), "chat-client-heartbeat");
+            heartbeat.setDaemon(true);
+            heartbeat.start();
+
             String line;
             while ((line = console.readLine()) != null) {
                 if (line.trim().equalsIgnoreCase("/quit")) {
-                    MessageCodec.write(socket.getOutputStream(), new Message(MessageType.LEAVE, nickname, "bye"));
+                    leaving = true;
+                    send(socket, new Message(MessageType.LEAVE, nickname, "bye"));
                     break;
                 }
                 if (!line.isBlank()) {
                     Message message = new Message(MessageType.CHAT, nickname, line);
                     if (MessageCodec.fits(message)) {
-                        MessageCodec.write(socket.getOutputStream(), message);
+                        send(socket, message);
                     } else {
                         System.out.println("! message is too long");
                     }
@@ -70,8 +78,32 @@ public final class ChatClient {
                 print(message);
             }
         } catch (IOException exception) {
-            System.out.println("Disconnected from server.");
+            // Handled below, just like a server that hangs up normally.
         }
+        if (leaving) {
+            return;
+        }
+        System.out.println("Disconnected from server.");
+        // The main thread may be waiting for input that can no longer be sent.
+        System.exit(0);
+    }
+
+    // Tells the server that we are still here even if nobody types.
+    // Every version of the server ignores an empty CHAT, but an unknown message type makes older ones hang up.
+    private static void heartbeatLoop(Socket socket) {
+        try {
+            while (true) {
+                send(socket, new Message(MessageType.CHAT, "", ""));
+                Thread.sleep(HEARTBEAT_INTERVAL_MILLIS);
+            }
+        } catch (IOException | InterruptedException exception) {
+            // receiveLoop notices the lost connection as well and tells the user.
+        }
+    }
+
+    // The keyboard and the heartbeat come from two threads, so only one message may be written at a time.
+    private static synchronized void send(Socket socket, Message message) throws IOException {
+        MessageCodec.write(socket.getOutputStream(), message);
     }
 
     private static void print(Message message) {

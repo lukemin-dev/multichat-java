@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +39,8 @@ public final class ChatServerTest {
         nicknameIsNeverSharedByTwo();
         withServer(ChatServerTest::rejectedClientProgramStops);
         withServer(ChatServerTest::tooLongLineDoesNotStopTheClientProgram);
+        clientProgramSendsHeartbeatAndStopsWhenDisconnected();
+        withServer(new ChatServer(0, 1_000), ChatServerTest::onlyTheVanishedPersonIsDropped);
         System.out.println("ChatServerTest passed");
     }
 
@@ -257,12 +260,7 @@ public final class ChatServerTest {
         try (TestClient gyumin = TestClient.join(port, "gyumin")) {
             Process program = startClientProgram(port, "gyumin");
 
-            // Nobody types anything, so it has to stop by itself.
-            if (!program.waitFor(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
-                program.destroyForcibly();
-                throw new AssertionError("the rejected client is still waiting for input");
-            }
-            String screen = new String(program.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            String screen = screenAfterStop(program);
             if (!screen.equals("! nickname gyumin is already in use")) {
                 throw new AssertionError("unexpected screen: " + screen);
             }
@@ -281,6 +279,60 @@ public final class ChatServerTest {
         }
     }
 
+    private static void onlyTheVanishedPersonIsDropped(int port) throws IOException {
+        // Nobody types anything. gyumin sends heartbeats, oldie is an older client that does not know about them,
+        // and guest sent one but then vanished with the connection still open.
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient oldie = TestClient.join(port, "oldie");
+             TestClient guest = TestClient.join(port, "guest")) {
+            gyumin.keepSendingHeartbeats();
+            guest.say("");
+
+            oldie.expect(MessageType.SYSTEM, "server", "guest joined the chat");
+            oldie.expect(MessageType.SYSTEM, "server", "guest left the chat");
+
+            // The other two have been here longer than guest, and are still in the chat.
+            oldie.say("/users");
+            oldie.expect(MessageType.SYSTEM, "server", "connected users: gyumin, oldie");
+            gyumin.expect(MessageType.SYSTEM, "server", "oldie joined the chat");
+            gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
+            gyumin.expect(MessageType.SYSTEM, "server", "guest left the chat");
+            TestClient.join(port, "guest").close();
+        }
+    }
+
+    private static void clientProgramSendsHeartbeatAndStopsWhenDisconnected() throws Exception {
+        try (ServerSocket fakeServer = new ServerSocket(0)) {
+            fakeServer.setSoTimeout(TIMEOUT_MILLIS);
+            Process program = startClientProgram(fakeServer.getLocalPort(), "gyumin");
+            try (Socket socket = fakeServer.accept()) {
+                socket.setSoTimeout(TIMEOUT_MILLIS);
+                MessageCodec.read(socket.getInputStream());
+                MessageCodec.write(socket.getOutputStream(), new Message(MessageType.SYSTEM, "server", "welcome"));
+
+                // Nobody types anything, so this comes from the program itself.
+                Message heartbeat = MessageCodec.read(socket.getInputStream());
+                if (heartbeat == null || heartbeat.type() != MessageType.CHAT || !heartbeat.body().isEmpty()) {
+                    throw new AssertionError("expected an empty CHAT but got <" + heartbeat + ">");
+                }
+            }
+
+            String screen = screenAfterStop(program);
+            if (!screen.endsWith("Disconnected from server.")) {
+                throw new AssertionError("unexpected screen: " + screen);
+            }
+        }
+    }
+
+    // Nobody types anything, so the program has to stop by itself.
+    private static String screenAfterStop(Process program) throws Exception {
+        if (!program.waitFor(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+            program.destroyForcibly();
+            throw new AssertionError("the client is still waiting for input");
+        }
+        return new String(program.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+    }
+
     private static Process startClientProgram(int port, String nickname) throws IOException {
         return new ProcessBuilder(
                 System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"),
@@ -289,7 +341,11 @@ public final class ChatServerTest {
 
     // Each test gets its own server on a free port, so nobody from an earlier test is still connected.
     private static void withServer(ServerTest test) throws Exception {
-        try (ChatServer server = new ChatServer(0)) {
+        withServer(new ChatServer(0), test);
+    }
+
+    private static void withServer(ChatServer newServer, ServerTest test) throws Exception {
+        try (ChatServer server = newServer) {
             new Thread(() -> {
                 try {
                     server.start();
@@ -327,7 +383,21 @@ public final class ChatServerTest {
             send(MessageType.CHAT, text);
         }
 
-        void send(MessageType type, String body) throws IOException {
+        // Far more often than the limit of the server, so a slow machine does not matter. Ends with the connection.
+        void keepSendingHeartbeats() {
+            new Thread(() -> {
+                try {
+                    while (true) {
+                        say("");
+                        Thread.sleep(20);
+                    }
+                } catch (IOException | InterruptedException expected) {
+                    // The test is over.
+                }
+            }, "test-heartbeat").start();
+        }
+
+        synchronized void send(MessageType type, String body) throws IOException {
             MessageCodec.write(socket.getOutputStream(), new Message(type, nickname, body));
         }
 
