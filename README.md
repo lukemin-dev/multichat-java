@@ -27,11 +27,18 @@ Connected as gyumin. Type /quit to leave.
 gyumin: hello
 * guest joined the chat
 guest: 안녕하세요
+* whisper from guest to gyumin: 잠깐 얘기해요
 * connected users: guest, gyumin
 * guest left the chat
 ```
 
-`/users`를 치면 접속한 사람 목록이 나오고, `/quit`을 치면 나갑니다.
+| 입력 | 하는 일 |
+|---|---|
+| `/users` | 접속한 사람 목록을 봅니다 |
+| `/whisper gyumin 잠깐 얘기해요` | gyumin에게만 보냅니다. 보낸 사람과 받는 사람의 화면에만 나옵니다 |
+| `/quit` | 나갑니다 |
+
+`/`로 시작하는데 없는 명령이면 보내지 않고 알려 줍니다. 귓속말을 `/wisper`처럼 잘못 쳐도 다른 사람에게 보이지 않습니다.
 
 한 닉네임은 한 명만 쓸 수 있습니다. 누가 쓰고 있는 닉네임으로 접속하면 아래처럼 알려 주고 끝납니다. 다른 닉네임으로 다시 접속하면 됩니다.
 
@@ -70,7 +77,7 @@ TCP는 보낸 단위 그대로 도착한다고 보장하지 않습니다. 한 �
 
 | 파일 | 하는 일 |
 |---|---|
-| `server/ChatServer.java` | 접속을 받고, 온 메시지를 모두에게 보냅니다 |
+| `server/ChatServer.java` | 접속을 받고, 온 메시지를 모두에게 또는 한 사람에게 보냅니다 |
 | `server/ClientSession.java` | 접속한 사람 한 명을 맡습니다 |
 | `client/ChatClient.java` | 입력을 보내고, 받은 메시지를 화면에 띄웁니다 |
 | `protocol/MessageCodec.java` | 메시지를 바이트로 바꾸고 다시 되돌립니다 |
@@ -80,5 +87,5 @@ TCP는 보낸 단위 그대로 도착한다고 보장하지 않습니다. 한 �
 ## 아직 못 한 것
 
 - 연결이 끊겼을 때 다시 접속하는 기능. 네트워크가 갑자기 끊기면 서버가 한동안 모를 수 있어서, 그동안은 쓰던 닉네임으로 다시 들어오지 못합니다.
-- 귓속말, 채팅방 나누기
+- 채팅방 나누기
 - 많은 사람이 한꺼번에 접속하는 시험. 한 명당 스레드를 하나씩 쓰는 구조라 사람이 늘면 버거울 수 있어서, NIO로 바꾸는 방법도 살펴보려 합니다.

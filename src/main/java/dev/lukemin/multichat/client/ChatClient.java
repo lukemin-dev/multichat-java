@@ -47,7 +47,7 @@ public final class ChatClient {
 
             String line;
             while ((line = console.readLine()) != null) {
-                if (line.equalsIgnoreCase("/quit")) {
+                if (line.trim().equalsIgnoreCase("/quit")) {
                     MessageCodec.write(socket.getOutputStream(), new Message(MessageType.LEAVE, nickname, "bye"));
                     break;
                 }
