@@ -5,13 +5,17 @@ import dev.lukemin.multichat.protocol.Message;
 import dev.lukemin.multichat.protocol.MessageCodec;
 import dev.lukemin.multichat.protocol.MessageType;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,6 +45,7 @@ public final class ChatServerTest {
         withServer(ChatServerTest::tooLongLineDoesNotStopTheClientProgram);
         clientProgramSendsHeartbeatAndStopsWhenDisconnected();
         withServer(new ChatServer(0, 1_000), ChatServerTest::onlyTheVanishedPersonIsDropped);
+        serverProgramSurvivesTooManyConnections();
         System.out.println("ChatServerTest passed");
     }
 
@@ -322,6 +327,58 @@ public final class ChatServerTest {
                 throw new AssertionError("unexpected screen: " + screen);
             }
         }
+    }
+
+    private static void serverProgramSurvivesTooManyConnections() throws Exception {
+        // With at most 100 open files, the server cannot accept a crowd of 100.
+        Process program = new ProcessBuilder("bash", "-c", "ulimit -n 100; exec \"$@\"", "bash",
+                System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"),
+                ChatServer.class.getName(), "0").redirectErrorStream(true).start();
+        List<Socket> crowd = new ArrayList<>();
+        try (BufferedReader log = new BufferedReader(
+                new InputStreamReader(program.getInputStream(), StandardCharsets.UTF_8))) {
+            String start = waitForLine(log, "listening on port");
+            int port = Integer.parseInt(start.substring(start.lastIndexOf(' ') + 1));
+
+            // The first crowd comes before anyone has joined. Once it is gone, people can join.
+            connectCrowd(port, crowd);
+            waitForLine(log, "could not accept a connection");
+            closeAll(crowd);
+            try (TestClient gyumin = TestClient.join(port, "gyumin")) {
+                waitForLine(log, "gyumin joined");
+
+                // The second crowd does not disturb the person who is already there.
+                connectCrowd(port, crowd);
+                waitForLine(log, "could not accept a connection");
+                gyumin.say("hello");
+                gyumin.expect(MessageType.CHAT, "gyumin", "hello");
+            }
+        } finally {
+            closeAll(crowd);
+            program.destroyForcibly();
+        }
+    }
+
+    private static void connectCrowd(int port, List<Socket> crowd) throws IOException {
+        for (int i = 0; i < 100; i++) {
+            crowd.add(new Socket(InetAddress.getLoopbackAddress(), port));
+        }
+    }
+
+    private static void closeAll(List<Socket> sockets) throws IOException {
+        for (Socket socket : sockets) {
+            socket.close();
+        }
+    }
+
+    private static String waitForLine(BufferedReader log, String text) throws IOException {
+        String line;
+        while ((line = log.readLine()) != null) {
+            if (line.contains(text)) {
+                return line;
+            }
+        }
+        throw new AssertionError("the server stopped before logging <" + text + ">");
     }
 
     // Nobody types anything, so the program has to stop by itself.

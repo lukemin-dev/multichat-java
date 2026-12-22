@@ -27,6 +27,7 @@ final class ClientSession implements Runnable {
     @Override
     public void run() {
         try (socket) {
+            socket.setTcpNoDelay(true);
             Message firstMessage = MessageCodec.read(socket.getInputStream());
             if (firstMessage == null || firstMessage.type() != MessageType.JOIN || firstMessage.sender().isBlank()) {
                 sendError("JOIN message with a nickname is required");

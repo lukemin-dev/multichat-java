@@ -1,13 +1,13 @@
 package dev.lukemin.multichat.server;
 
 import dev.lukemin.multichat.protocol.Message;
+import dev.lukemin.multichat.protocol.MessageCodec;
 import dev.lukemin.multichat.protocol.MessageType;
 import dev.lukemin.multichat.util.Log;
 
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -18,6 +18,7 @@ public final class ChatServer implements AutoCloseable {
     private static final int DEFAULT_PORT = 5000;
     // Clients send an empty message every 10 seconds, so after half a minute of silence nobody is there any more.
     private static final int SILENCE_LIMIT_MILLIS = 30_000;
+    private static final int ACCEPT_RETRY_MILLIS = 1_000;
 
     private final ServerSocket serverSocket;
     private final int silenceLimitMillis;
@@ -48,20 +49,42 @@ public final class ChatServer implements AutoCloseable {
     }
 
     public void start() throws IOException {
+        // Java prepares a class when it is first used. With too many open files that fails, and it never tries again.
+        // So use a message and close a socket once now, because every connection needs both.
+        MessageCodec.fits(new Message(MessageType.SYSTEM, "server", ""));
+        new ServerSocket(0).close();
+
         Log.info("START", "chat server listening on port " + port());
         try {
-            while (true) {
-                Socket socket = serverSocket.accept();
-                socket.setTcpNoDelay(true);
-                clientPool.submit(new ClientSession(this, socket));
-            }
-        } catch (SocketException exception) {
             // close() makes accept() fail, which is how the loop ends.
-            if (!serverSocket.isClosed()) {
-                throw exception;
+            while (!serverSocket.isClosed()) {
+                acceptOne();
             }
         } finally {
             close();
+        }
+    }
+
+    private void acceptOne() {
+        try {
+            Socket socket = serverSocket.accept();
+            clientPool.submit(new ClientSession(this, socket));
+        } catch (IOException exception) {
+            if (serverSocket.isClosed()) {
+                return;
+            }
+            // For example too many open files. The people who are already here can still chat, so keep going.
+            Log.error("ACCEPT", "could not accept a connection", exception);
+            pauseBeforeRetry();
+        }
+    }
+
+    // The cause rarely goes away at once, and trying without a pause would only fill the log.
+    private void pauseBeforeRetry() {
+        try {
+            Thread.sleep(ACCEPT_RETRY_MILLIS);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
         }
     }
 
