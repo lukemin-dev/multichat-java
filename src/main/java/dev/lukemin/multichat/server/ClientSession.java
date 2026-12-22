@@ -48,8 +48,14 @@ final class ClientSession implements Runnable {
                 if (message.type() == MessageType.LEAVE) {
                     break;
                 }
-                if (message.type() == MessageType.CHAT && !message.body().isBlank()) {
-                    handleText(message.body());
+                if (message.type() == MessageType.CHAT) {
+                    if (message.body().isBlank()) {
+                        // This client keeps sending empty messages, so from now on silence means it is gone.
+                        // Older clients never send one. They may be idle for as long as they like.
+                        socket.setSoTimeout(server.silenceLimitMillis());
+                    } else {
+                        handleText(message.body());
+                    }
                 }
             }
         } catch (IOException exception) {

@@ -16,13 +16,21 @@ import java.util.concurrent.Executors;
 
 public final class ChatServer implements AutoCloseable {
     private static final int DEFAULT_PORT = 5000;
+    // Clients send an empty message every 10 seconds, so after half a minute of silence nobody is there any more.
+    private static final int SILENCE_LIMIT_MILLIS = 30_000;
 
     private final ServerSocket serverSocket;
+    private final int silenceLimitMillis;
     private final Map<String, ClientSession> sessions = new ConcurrentHashMap<>();
     private final ExecutorService clientPool = Executors.newCachedThreadPool();
 
     public ChatServer(int port) throws IOException {
+        this(port, SILENCE_LIMIT_MILLIS);
+    }
+
+    ChatServer(int port, int silenceLimitMillis) throws IOException {
         this.serverSocket = new ServerSocket(port);
+        this.silenceLimitMillis = silenceLimitMillis;
     }
 
     public static void main(String[] args) throws IOException {
@@ -33,6 +41,10 @@ public final class ChatServer implements AutoCloseable {
     // With port 0 the operating system picks a free port, so ask the socket which one it got.
     public int port() {
         return serverSocket.getLocalPort();
+    }
+
+    int silenceLimitMillis() {
+        return silenceLimitMillis;
     }
 
     public void start() throws IOException {
