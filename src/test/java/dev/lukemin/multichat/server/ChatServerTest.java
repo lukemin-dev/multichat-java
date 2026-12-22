@@ -26,6 +26,9 @@ public final class ChatServerTest {
         withServer(ChatServerTest::longMessageArrivesWhole);
         withServer(ChatServerTest::tooLongMessageDropsNobody);
         withServer(ChatServerTest::usersCommandAnswersOnlyTheAsker);
+        withServer(ChatServerTest::whisperIsSeenByTwoPeopleOnly);
+        withServer(ChatServerTest::whisperThatCannotBeSentIsExplained);
+        withServer(ChatServerTest::mistypedCommandIsNotShownToOthers);
         withServer(ChatServerTest::leavingIsAnnounced);
         withServer(ChatServerTest::lostConnectionIsAnnounced);
         withServer(ChatServerTest::firstMessageMustBeJoin);
@@ -92,6 +95,58 @@ public final class ChatServerTest {
             // The next thing gyumin sees is this message, so the list did not go to gyumin.
             guest.say("done");
             gyumin.expect(MessageType.CHAT, "guest", "done");
+        }
+    }
+
+    private static void whisperIsSeenByTwoPeopleOnly(int port) throws IOException {
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient guest = TestClient.join(port, "guest");
+             TestClient other = TestClient.join(port, "other")) {
+            gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
+            gyumin.expect(MessageType.SYSTEM, "server", "other joined the chat");
+            guest.expect(MessageType.SYSTEM, "server", "other joined the chat");
+
+            gyumin.say("/whisper guest 둘만  아는 얘기");
+            guest.expect(MessageType.SYSTEM, "server", "whisper from gyumin to guest: 둘만  아는 얘기");
+            gyumin.expect(MessageType.SYSTEM, "server", "whisper from gyumin to guest: 둘만  아는 얘기");
+
+            // The next thing the third person sees is this message, so the whisper did not go there.
+            gyumin.say("done");
+            other.expect(MessageType.CHAT, "gyumin", "done");
+        }
+    }
+
+    private static void whisperThatCannotBeSentIsExplained(int port) throws IOException {
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient guest = TestClient.join(port, "guest")) {
+            gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
+
+            for (String noMessage : new String[] {"/whisper", "/whisper guest", "/whisper guest   "}) {
+                gyumin.say(noMessage);
+                gyumin.expect(MessageType.ERROR, "server", "usage: /whisper <nickname> <message>");
+            }
+            gyumin.say("/whisper nobody hi");
+            gyumin.expect(MessageType.ERROR, "server", "nobody is not connected");
+            // This line just fits into a frame, but not once the server has added both nicknames.
+            gyumin.say("/whisper guest " + "a".repeat(49_120));
+            gyumin.expect(MessageType.ERROR, "server", "message is too long");
+
+            // None of this reached the other person, who is still connected.
+            gyumin.say("done");
+            guest.expect(MessageType.CHAT, "gyumin", "done");
+        }
+    }
+
+    private static void mistypedCommandIsNotShownToOthers(int port) throws IOException {
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient guest = TestClient.join(port, "guest")) {
+            gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
+
+            gyumin.say("/wisper guest secret");
+            gyumin.expect(MessageType.ERROR, "server", "unknown command, use /users, /whisper or /quit");
+
+            gyumin.say("done");
+            guest.expect(MessageType.CHAT, "gyumin", "done");
         }
     }
 

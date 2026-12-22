@@ -80,12 +80,24 @@ public final class ChatServer implements AutoCloseable {
 
     void broadcast(Message message) {
         for (ClientSession session : sessions.values()) {
-            try {
-                session.send(message);
-            } catch (IOException exception) {
-                Log.error("BROADCAST", "failed to send message to " + session.nickname(), exception);
-                unregister(session);
-            }
+            deliver(session, message);
+        }
+    }
+
+    // Returns false if nobody with that nickname could be reached.
+    boolean sendTo(String nickname, Message message) {
+        ClientSession session = sessions.get(nickname);
+        return session != null && deliver(session, message);
+    }
+
+    private boolean deliver(ClientSession session, Message message) {
+        try {
+            session.send(message);
+            return true;
+        } catch (IOException exception) {
+            Log.error("SEND", "failed to send message to " + session.nickname(), exception);
+            unregister(session);
+            return false;
         }
     }
 }

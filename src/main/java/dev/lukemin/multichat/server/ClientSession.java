@@ -29,14 +29,14 @@ final class ClientSession implements Runnable {
         try (socket) {
             Message firstMessage = MessageCodec.read(socket.getInputStream());
             if (firstMessage == null || firstMessage.type() != MessageType.JOIN || firstMessage.sender().isBlank()) {
-                send(new Message(MessageType.ERROR, "server", "JOIN message with a nickname is required"));
+                sendError("JOIN message with a nickname is required");
                 return;
             }
 
             nickname = sanitizeNickname(firstMessage.sender());
             if (!server.register(this)) {
                 Log.info("REJECT", nickname + " is already in use, asked by " + socket.getRemoteSocketAddress());
-                send(new Message(MessageType.ERROR, "server", "nickname " + nickname + " is already in use"));
+                sendError("nickname " + nickname + " is already in use");
                 return;
             }
             registered = true;
@@ -49,18 +49,7 @@ final class ClientSession implements Runnable {
                     break;
                 }
                 if (message.type() == MessageType.CHAT && !message.body().isBlank()) {
-                    if (message.body().trim().equalsIgnoreCase("/users")) {
-                        send(new Message(MessageType.SYSTEM, "server", "connected users: "
-                                + String.join(", ", server.connectedNicknames())));
-                        continue;
-                    }
-                    Message chat = new Message(MessageType.CHAT, nickname, message.body());
-                    // Adding the nickname can push a message over the limit even though it arrived whole.
-                    if (!MessageCodec.fits(chat)) {
-                        send(new Message(MessageType.ERROR, "server", "message is too long"));
-                        continue;
-                    }
-                    server.broadcast(chat);
+                    handleText(message.body());
                 }
             }
         } catch (IOException exception) {
@@ -72,6 +61,50 @@ final class ClientSession implements Runnable {
                 server.broadcastSystem(nickname + " left the chat");
             }
         }
+    }
+
+    private void handleText(String text) throws IOException {
+        String[] words = text.trim().split("\\s+", 3);
+        if (words[0].equalsIgnoreCase("/users")) {
+            send(new Message(MessageType.SYSTEM, "server", "connected users: "
+                    + String.join(", ", server.connectedNicknames())));
+        } else if (words[0].equalsIgnoreCase("/whisper")) {
+            whisper(words);
+        } else if (words[0].startsWith("/")) {
+            // Do not show it to everyone, because it may be a mistyped /whisper.
+            sendError("unknown command, use /users, /whisper or /quit");
+        } else {
+            Message chat = new Message(MessageType.CHAT, nickname, text);
+            // Adding the nickname can push a message over the limit even though it arrived whole.
+            if (MessageCodec.fits(chat)) {
+                server.broadcast(chat);
+            } else {
+                sendError("message is too long");
+            }
+        }
+    }
+
+    // words holds "/whisper", the nickname and the message.
+    private void whisper(String[] words) throws IOException {
+        if (words.length < 3) {
+            sendError("usage: /whisper <nickname> <message>");
+            return;
+        }
+
+        String target = words[1];
+        Message whisper = new Message(MessageType.SYSTEM, "server",
+                "whisper from " + nickname + " to " + target + ": " + words[2]);
+        if (!MessageCodec.fits(whisper)) {
+            sendError("message is too long");
+        } else if (server.sendTo(target, whisper)) {
+            send(whisper);
+        } else {
+            sendError(target + " is not connected");
+        }
+    }
+
+    private void sendError(String body) throws IOException {
+        send(new Message(MessageType.ERROR, "server", body));
     }
 
     synchronized void send(Message message) throws IOException {
