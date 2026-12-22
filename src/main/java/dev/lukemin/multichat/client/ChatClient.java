@@ -52,7 +52,12 @@ public final class ChatClient {
                     break;
                 }
                 if (!line.isBlank()) {
-                    MessageCodec.write(socket.getOutputStream(), new Message(MessageType.CHAT, nickname, line));
+                    Message message = new Message(MessageType.CHAT, nickname, line);
+                    if (MessageCodec.fits(message)) {
+                        MessageCodec.write(socket.getOutputStream(), message);
+                    } else {
+                        System.out.println("! message is too long");
+                    }
                 }
             }
         }

@@ -6,6 +6,7 @@ import dev.lukemin.multichat.protocol.MessageCodec;
 import dev.lukemin.multichat.protocol.MessageType;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.Socket;
@@ -15,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class ChatServerTest {
-    private static final int TIMEOUT_MILLIS = 5_000;
+    private static final int TIMEOUT_MILLIS = 20_000;
 
     private ChatServerTest() {
     }
@@ -23,6 +24,7 @@ public final class ChatServerTest {
     public static void main(String[] args) throws Exception {
         withServer(ChatServerTest::messagesReachEveryone);
         withServer(ChatServerTest::longMessageArrivesWhole);
+        withServer(ChatServerTest::tooLongMessageDropsNobody);
         withServer(ChatServerTest::usersCommandAnswersOnlyTheAsker);
         withServer(ChatServerTest::leavingIsAnnounced);
         withServer(ChatServerTest::lostConnectionIsAnnounced);
@@ -32,6 +34,7 @@ public final class ChatServerTest {
         withServer(ChatServerTest::nicknameIsFreeAgainAfterLeaving);
         nicknameIsNeverSharedByTwo();
         withServer(ChatServerTest::rejectedClientProgramStops);
+        withServer(ChatServerTest::tooLongLineDoesNotStopTheClientProgram);
         System.out.println("ChatServerTest passed");
     }
 
@@ -60,6 +63,21 @@ public final class ChatServerTest {
 
             guest.expect(MessageType.CHAT, "gyumin", longText);
             guest.expect(MessageType.CHAT, "gyumin", "next");
+        }
+    }
+
+    private static void tooLongMessageDropsNobody(int port) throws IOException {
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient guest = TestClient.join(port, "guest")) {
+            gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
+
+            // Without a sender this just fits into a frame, but the server adds the nickname.
+            String tooLong = "a".repeat(49_146);
+            MessageCodec.write(gyumin.socket.getOutputStream(), new Message(MessageType.CHAT, "", tooLong));
+            gyumin.expect(MessageType.ERROR, "server", "message is too long");
+
+            gyumin.say("hello");
+            guest.expect(MessageType.CHAT, "gyumin", "hello");
         }
     }
 
@@ -182,12 +200,10 @@ public final class ChatServerTest {
 
     private static void rejectedClientProgramStops(int port) throws Exception {
         try (TestClient gyumin = TestClient.join(port, "gyumin")) {
-            Process program = new ProcessBuilder(
-                    System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"),
-                    ChatClient.class.getName(), "127.0.0.1", String.valueOf(port), "gyumin").start();
+            Process program = startClientProgram(port, "gyumin");
 
             // Nobody types anything, so it has to stop by itself.
-            if (!program.waitFor(20, TimeUnit.SECONDS)) {
+            if (!program.waitFor(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
                 program.destroyForcibly();
                 throw new AssertionError("the rejected client is still waiting for input");
             }
@@ -196,6 +212,24 @@ public final class ChatServerTest {
                 throw new AssertionError("unexpected screen: " + screen);
             }
         }
+    }
+
+    private static void tooLongLineDoesNotStopTheClientProgram(int port) throws Exception {
+        try (TestClient guest = TestClient.join(port, "guest")) {
+            Process program = startClientProgram(port, "gyumin");
+            try (OutputStream keyboard = program.getOutputStream()) {
+                keyboard.write(("a".repeat(50_000) + "\nhello\n").getBytes(StandardCharsets.UTF_8));
+            }
+
+            guest.expect(MessageType.SYSTEM, "server", "gyumin joined the chat");
+            guest.expect(MessageType.CHAT, "gyumin", "hello");
+        }
+    }
+
+    private static Process startClientProgram(int port, String nickname) throws IOException {
+        return new ProcessBuilder(
+                System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"),
+                ChatClient.class.getName(), "127.0.0.1", String.valueOf(port), nickname).start();
     }
 
     // Each test gets its own server on a free port, so nobody from an earlier test is still connected.
