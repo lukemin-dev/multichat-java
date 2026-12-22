@@ -78,9 +78,8 @@ payload에는 메시지 타입, sender, body가 들어갑니다. sender와 body�
 
 이 방식은 TCP가 스트림 기반이라서 `send` 한 번과 `receive` 한 번이 1:1로 대응되지 않는다는 점을 전제로 합니다. `MessageCodec.read`는 지정된 길이만큼 바이트를 누적해서 완전한 메시지만 반환합니다.
 
-## 면접 대비 문서
+## 코드 설명
 
-프로젝트 설명 흐름과 면접 답변 포인트는 [`docs/interview-notes.md`](./docs/interview-notes.md)에 정리했습니다.
 폴더별 역할과 코드 흐름은 [`docs/code-walkthrough.md`](./docs/code-walkthrough.md)에 정리했습니다.
 
 ## 다시 한다면

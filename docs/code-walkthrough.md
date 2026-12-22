@@ -22,9 +22,8 @@ multichat-java/
 
 ### docs
 
-공부와 면접 설명을 위한 문서 폴더입니다.
+코드 설명 문서 폴더입니다.
 
-- `interview-notes.md`: 면접에서 프로젝트를 설명하기 위한 답변 흐름
 - `code-walkthrough.md`: 폴더와 코드 흐름을 이해하기 위한 설명
 
 ### scripts
