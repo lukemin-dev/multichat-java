@@ -1,5 +1,7 @@
 # Multichat Java
 
+[![CI](https://github.com/lukemin-dev/multichat-java/actions/workflows/ci.yml/badge.svg)](https://github.com/lukemin-dev/multichat-java/actions/workflows/ci.yml)
+
 여러 명이 함께 접속하는 터미널 채팅 프로그램입니다. Java 소켓과 스레드로 만들었고 외부 라이브러리는 쓰지 않았습니다.
 
 2023년에 수업 과제로 만들면서 긴 메시지가 잘리는 문제를 겪었습니다. 그때 고친 방법으로 2026년에 다시 작성한 코드입니다.
@@ -31,7 +33,7 @@ guest: 안녕하세요
 
 `/users`를 치면 접속한 사람 목록이 나오고, `/quit`을 치면 나갑니다.
 
-테스트는 `./scripts/test.sh`로 돌립니다.
+테스트는 `./scripts/test.sh`로 돌립니다. PR을 열거나 `main`에 올리면 GitHub Actions에서도 같은 테스트가 돌아갑니다.
 
 ## 메시지가 잘리던 문제
 
