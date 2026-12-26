@@ -46,6 +46,11 @@ public final class ChatServerTest {
         clientProgramSendsHeartbeatAndStopsWhenDisconnected();
         withServer(new ChatServer(0, 1_000), ChatServerTest::onlyTheVanishedPersonIsDropped);
         serverProgramSurvivesTooManyConnections();
+        withServer(ChatServerTest::commandAfterInvisibleCharactersIsNotShownToOthers);
+        withServer(ChatServerTest::nicknameHasNoInvisibleOrBrokenCharacters);
+        withServer(new ChatServer(0, 1_000), ChatServerTest::strangerWhoNeverJoinsIsDropped);
+        serverSurvivesRunningOutOfThreads();
+        withServer(ChatServerTest::personWhoStopsReadingDoesNotBlockTheOthers);
         System.out.println("ChatServerTest passed");
     }
 
@@ -129,7 +134,7 @@ public final class ChatServerTest {
              TestClient guest = TestClient.join(port, "guest")) {
             gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
 
-            for (String noMessage : new String[] {"/whisper", "/whisper guest", "/whisper guest   "}) {
+            for (String noMessage : new String[] {"/whisper", "/whisper guest", "/whisper guest   ", "/whisper guest\u3000"}) {
                 gyumin.say(noMessage);
                 gyumin.expect(MessageType.ERROR, "server", "usage: /whisper <nickname> <message>");
             }
@@ -359,6 +364,98 @@ public final class ChatServerTest {
         }
     }
 
+    // Korean and Japanese keyboards can type a wide space (U+3000), and Option+Space on a Mac types U+00A0.
+    private static void commandAfterInvisibleCharactersIsNotShownToOthers(int port) throws IOException {
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient guest = TestClient.join(port, "guest");
+             TestClient other = TestClient.join(port, "other")) {
+            guest.expect(MessageType.SYSTEM, "server", "other joined the chat");
+
+            // The Hangul filler U+3164 is a letter to Java, but nobody can see it.
+            for (String invisible : new String[] {"\u3000", "\u00a0", "\u200b", " \u3000 ", "\u3164"}) {
+                gyumin.say(invisible + "/whisper\u3000guest secret");
+                gyumin.say("done");
+
+                other.expect(MessageType.CHAT, "gyumin", "done");
+                guest.expect(MessageType.SYSTEM, "server", "whisper from gyumin to guest: secret");
+                guest.expect(MessageType.CHAT, "gyumin", "done");
+            }
+        }
+    }
+
+    private static void nicknameHasNoInvisibleOrBrokenCharacters(int port) throws IOException {
+        String longName = "a".repeat(23);
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient lookalike = new TestClient(port, "gyu\u200bmin");
+             TestClient filler = new TestClient(port, "gyumin\u3164");
+             TestClient wideSpace = new TestClient(port, "kim\u3000lee");
+             TestClient escape = new TestClient(port, "red\u001b[31m");
+             TestClient emoji = new TestClient(port, longName + "\uD83D\uDE00")) {
+            lookalike.send(MessageType.JOIN, "");
+            lookalike.expect(MessageType.ERROR, "server", "nickname gyumin is already in use");
+            filler.send(MessageType.JOIN, "");
+            filler.expect(MessageType.ERROR, "server", "nickname gyumin is already in use");
+            wideSpace.send(MessageType.JOIN, "");
+            wideSpace.skipSystemUntil(MessageType.SYSTEM, "kim_lee joined the chat");
+            escape.send(MessageType.JOIN, "");
+            escape.skipSystemUntil(MessageType.SYSTEM, "red[31m joined the chat");
+
+            // The emoji takes two chars, and only half of it would be left after 24.
+            emoji.send(MessageType.JOIN, "");
+            emoji.skipSystemUntil(MessageType.SYSTEM, longName + " joined the chat");
+            gyumin.say("/whisper " + longName + " hi");
+            emoji.skipSystemUntil(MessageType.SYSTEM, "whisper from gyumin to " + longName + ": hi");
+        }
+    }
+
+    private static void strangerWhoNeverJoinsIsDropped(int port) throws IOException {
+        try (TestClient stranger = new TestClient(port, "stranger")) {
+            stranger.expectDisconnect();
+        }
+    }
+
+    private static void serverSurvivesRunningOutOfThreads() throws Exception {
+        // Java throws this error when the operating system refuses to start another thread.
+        AtomicBoolean refused = new AtomicBoolean();
+        ChatServer server = new ChatServer(0, 30_000, task -> {
+            if (refused.compareAndSet(false, true)) {
+                throw new OutOfMemoryError("unable to create native thread");
+            }
+            return new Thread(task);
+        });
+        withServer(server, port -> {
+            try (TestClient unlucky = new TestClient(port, "unlucky");
+                 TestClient gyumin = TestClient.join(port, "gyumin")) {
+                unlucky.expectDisconnect();
+                gyumin.say("hello");
+                gyumin.expect(MessageType.CHAT, "gyumin", "hello");
+            }
+        });
+    }
+
+    private static void personWhoStopsReadingDoesNotBlockTheOthers(int port) throws IOException {
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient guest = TestClient.join(port, "guest");
+             TestClient stuck = new TestClient(port, "stuck")) {
+            // Like a terminal paused with Ctrl+S: the screen stands still, but heartbeats keep coming.
+            stuck.socket.setReceiveBufferSize(8 * 1024);
+            stuck.send(MessageType.JOIN, "");
+            stuck.keepSendingHeartbeats();
+
+            // Without this every long message waits 40ms for the previous one to be confirmed.
+            gyumin.socket.setTcpNoDelay(true);
+            // About 19MB, far more than the operating system keeps for someone who does not read.
+            String longText = "a".repeat(48_000);
+            for (int i = 0; i < 300; i++) {
+                gyumin.say(longText);
+                gyumin.skipSystemUntil(MessageType.CHAT, longText);
+                guest.skipSystemUntil(MessageType.CHAT, longText);
+            }
+            gyumin.say("/users");
+            gyumin.skipSystemUntil(MessageType.SYSTEM, "connected users: guest, gyumin");
+        }
+    }
+
     private static void connectCrowd(int port, List<Socket> crowd) throws IOException {
         for (int i = 0; i < 100; i++) {
             crowd.add(new Socket(InetAddress.getLoopbackAddress(), port));
@@ -463,6 +560,17 @@ public final class ChatServerTest {
             String expected = new Message(type, sender, body).toString();
             if (message == null || !expected.equals(message.toString())) {
                 throw new AssertionError(nickname + " expected <" + expected + "> but got <" + message + ">");
+            }
+        }
+
+        // People come and go at times the test does not control, so ignore those announcements.
+        void skipSystemUntil(MessageType type, String body) throws IOException {
+            Message message;
+            do {
+                message = MessageCodec.read(socket.getInputStream());
+            } while (message != null && message.type() == MessageType.SYSTEM && !message.body().equals(body));
+            if (message == null || message.type() != type || !message.body().equals(body)) {
+                throw new AssertionError(nickname + " did not get the expected " + type);
             }
         }
 

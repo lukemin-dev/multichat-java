@@ -10,10 +10,16 @@ import java.net.Socket;
 import java.util.Optional;
 
 final class ClientSession implements Runnable {
+    // Characters that show nothing on the screen. Java takes the last ones for letters or marks, like the Hangul filler U+3164.
+    private static final String INVISIBLE =
+            "\\p{Cc}\\p{Cf}\\u034f\\u115f\\u1160\\u2800\\u3164\\ufe00-\\ufe0f\\uffa0";
+
     private final ChatServer server;
     private final Socket socket;
     private volatile String nickname = "anonymous";
     private volatile boolean registered;
+    // 0 while nothing is being sent.
+    private volatile long sendStartedAt;
 
     ClientSession(ChatServer server, Socket socket) {
         this.server = server;
@@ -28,6 +34,8 @@ final class ClientSession implements Runnable {
     public void run() {
         try (socket) {
             socket.setTcpNoDelay(true);
+            // Every client sends JOIN right away, so do not keep a thread for someone who says nothing.
+            socket.setSoTimeout(server.silenceLimitMillis());
             Message firstMessage = MessageCodec.read(socket.getInputStream());
             if (firstMessage == null || firstMessage.type() != MessageType.JOIN || firstMessage.sender().isBlank()) {
                 sendError("JOIN message with a nickname is required");
@@ -41,6 +49,7 @@ final class ClientSession implements Runnable {
                 return;
             }
             registered = true;
+            socket.setSoTimeout(0);
             Log.info("JOIN", nickname + " joined from " + socket.getRemoteSocketAddress());
             server.broadcastSystem(nickname + " joined the chat");
 
@@ -71,7 +80,8 @@ final class ClientSession implements Runnable {
     }
 
     private void handleText(String text) throws IOException {
-        String[] words = text.trim().split("\\s+", 3);
+        // trim() keeps wide spaces and invisible characters, and then a whisper would not start with "/".
+        String[] words = text.replaceFirst("(?U)^[\\s\\p{C}" + INVISIBLE + "]+", "").trim().split("(?U)\\s+", 3);
         if (words[0].equalsIgnoreCase("/users")) {
             send(new Message(MessageType.SYSTEM, "server", "connected users: "
                     + String.join(", ", server.connectedNicknames())));
@@ -93,7 +103,7 @@ final class ClientSession implements Runnable {
 
     // words holds "/whisper", the nickname and the message.
     private void whisper(String[] words) throws IOException {
-        if (words.length < 3) {
+        if (words.length < 3 || words[2].isEmpty()) {
             sendError("usage: /whisper <nickname> <message>");
             return;
         }
@@ -115,15 +125,41 @@ final class ClientSession implements Runnable {
     }
 
     synchronized void send(Message message) throws IOException {
-        MessageCodec.write(socket.getOutputStream(), message);
+        sendStartedAt = System.nanoTime();
+        try {
+            MessageCodec.write(socket.getOutputStream(), message);
+        } finally {
+            sendStartedAt = 0;
+        }
+    }
+
+    // Not synchronized, because send() holds the lock while it is stuck. Closing the socket makes send() fail.
+    void closeIfStuck(int limitMillis) {
+        long startedAt = sendStartedAt;
+        if (startedAt == 0 || System.nanoTime() - startedAt < limitMillis * 1_000_000L) {
+            return;
+        }
+        Log.info("STUCK", nickname + " did not take a message within " + limitMillis + "ms");
+        try {
+            socket.close();
+        } catch (IOException exception) {
+            Log.error("STUCK", "could not close the connection of " + nickname, exception);
+        }
     }
 
     private String sanitizeNickname(String rawNickname) {
         return Optional.ofNullable(rawNickname)
+                // Invisible characters make two nicknames look the same, and ESC controls the terminal of others.
+                .map(value -> value.replaceAll("(?U)[" + INVISIBLE + "&&[^\\s]]", ""))
                 .map(String::trim)
                 .filter(value -> !value.isBlank())
-                .map(value -> value.replaceAll("\\s+", "_"))
-                .map(value -> value.length() > 24 ? value.substring(0, 24) : value)
+                .map(value -> value.replaceAll("(?U)\\s+", "_"))
+                .map(value -> value.length() > 24 ? value.substring(0, cutAt(value)) : value)
                 .orElse("anonymous");
+    }
+
+    // An emoji takes two chars, so step back if the limit falls in the middle of one.
+    private int cutAt(String value) {
+        return Character.isHighSurrogate(value.charAt(23)) ? 23 : 24;
     }
 }
