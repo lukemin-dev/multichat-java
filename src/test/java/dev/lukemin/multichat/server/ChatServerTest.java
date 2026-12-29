@@ -47,6 +47,7 @@ public final class ChatServerTest {
         withServer(new ChatServer(0, 1_000), ChatServerTest::onlyTheVanishedPersonIsDropped);
         serverProgramSurvivesTooManyConnections();
         withServer(ChatServerTest::commandAfterInvisibleCharactersIsNotShownToOthers);
+        withServer(ChatServerTest::arrowKeysAreNotShownToOthers);
         withServer(ChatServerTest::nicknameHasNoInvisibleOrBrokenCharacters);
         withServer(new ChatServer(0, 1_000), ChatServerTest::strangerWhoNeverJoinsIsDropped);
         serverSurvivesRunningOutOfThreads();
@@ -155,8 +156,11 @@ public final class ChatServerTest {
              TestClient guest = TestClient.join(port, "guest")) {
             gyumin.expect(MessageType.SYSTEM, "server", "guest joined the chat");
 
-            gyumin.say("/wisper guest secret");
-            gyumin.expect(MessageType.ERROR, "server", "unknown command, use /users, /whisper or /quit");
+            // A keyboard in full-width mode types U+FF0F instead of the usual slash.
+            for (String mistyped : new String[] {"/wisper guest secret", "\uff0fwhisper guest secret"}) {
+                gyumin.say(mistyped);
+                gyumin.expect(MessageType.ERROR, "server", "unknown command, use /users, /whisper or /quit");
+            }
 
             gyumin.say("done");
             guest.expect(MessageType.CHAT, "gyumin", "done");
@@ -383,11 +387,31 @@ public final class ChatServerTest {
         }
     }
 
+    // A terminal turns the Up key into ESC [ A. Erasing its last letter leaves ESC [ behind.
+    private static void arrowKeysAreNotShownToOthers(int port) throws IOException {
+        try (TestClient gyumin = TestClient.join(port, "gyumin");
+             TestClient guest = TestClient.join(port, "guest");
+             TestClient other = TestClient.join(port, "other")) {
+            guest.expect(MessageType.SYSTEM, "server", "other joined the chat");
+
+            for (String key : new String[] {"\u001b[A", "\u001b[", "\u001b[3~"}) {
+                gyumin.say(key);
+                gyumin.say(key + "/whisper guest secret");
+                gyumin.say("hel\u001b[Dlo");
+
+                other.expect(MessageType.CHAT, "gyumin", "hello");
+                guest.expect(MessageType.SYSTEM, "server", "whisper from gyumin to guest: secret");
+                guest.expect(MessageType.CHAT, "gyumin", "hello");
+            }
+        }
+    }
+
     private static void nicknameHasNoInvisibleOrBrokenCharacters(int port) throws IOException {
         String longName = "a".repeat(23);
         try (TestClient gyumin = TestClient.join(port, "gyumin");
              TestClient lookalike = new TestClient(port, "gyu\u200bmin");
              TestClient filler = new TestClient(port, "gyumin\u3164");
+             TestClient selector = new TestClient(port, "gyumin\uDB40\uDD00");
              TestClient wideSpace = new TestClient(port, "kim\u3000lee");
              TestClient escape = new TestClient(port, "red\u001b[31m");
              TestClient emoji = new TestClient(port, longName + "\uD83D\uDE00")) {
@@ -395,6 +419,9 @@ public final class ChatServerTest {
             lookalike.expect(MessageType.ERROR, "server", "nickname gyumin is already in use");
             filler.send(MessageType.JOIN, "");
             filler.expect(MessageType.ERROR, "server", "nickname gyumin is already in use");
+            // U+E0100 picks another shape for the letter before it, and shows nothing itself.
+            selector.send(MessageType.JOIN, "");
+            selector.expect(MessageType.ERROR, "server", "nickname gyumin is already in use");
             wideSpace.send(MessageType.JOIN, "");
             wideSpace.skipSystemUntil(MessageType.SYSTEM, "kim_lee joined the chat");
             escape.send(MessageType.JOIN, "");

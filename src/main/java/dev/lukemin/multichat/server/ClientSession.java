@@ -12,7 +12,10 @@ import java.util.Optional;
 final class ClientSession implements Runnable {
     // Characters that show nothing on the screen. Java takes the last ones for letters or marks, like the Hangul filler U+3164.
     private static final String INVISIBLE =
-            "\\p{Cc}\\p{Cf}\\u034f\\u115f\\u1160\\u2800\\u3164\\ufe00-\\ufe0f\\uffa0";
+            "\\p{Cc}\\p{Cf}\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u2800\\u3164"
+                    + "\\ufe00-\\ufe0f\\uffa0\\x{e0100}-\\x{e01ef}";
+    // A terminal turns an arrow key into ESC [ A and the like. The last letter is missing if the person erased it.
+    private static final String ARROW_KEY = "\\u001b(\\[[0-9;]*[A-Za-z~]?)?";
 
     private final ChatServer server;
     private final Socket socket;
@@ -79,7 +82,13 @@ final class ClientSession implements Runnable {
         }
     }
 
-    private void handleText(String text) throws IOException {
+    private void handleText(String typed) throws IOException {
+        // An arrow key would hide the "/" of a whisper and move the cursor on the screens of others.
+        String text = typed.replaceAll(ARROW_KEY, "");
+        if (text.isBlank()) {
+            return;
+        }
+
         // trim() keeps wide spaces and invisible characters, and then a whisper would not start with "/".
         String[] words = text.replaceFirst("(?U)^[\\s\\p{C}" + INVISIBLE + "]+", "").trim().split("(?U)\\s+", 3);
         if (words[0].equalsIgnoreCase("/users")) {
@@ -87,8 +96,8 @@ final class ClientSession implements Runnable {
                     + String.join(", ", server.connectedNicknames())));
         } else if (words[0].equalsIgnoreCase("/whisper")) {
             whisper(words);
-        } else if (words[0].startsWith("/")) {
-            // Do not show it to everyone, because it may be a mistyped /whisper.
+        } else if (words[0].startsWith("/") || words[0].startsWith("\uff0f")) {
+            // Do not show it to everyone, because it may be a mistyped /whisper. U+FF0F is the full-width slash.
             sendError("unknown command, use /users, /whisper or /quit");
         } else {
             Message chat = new Message(MessageType.CHAT, nickname, text);
